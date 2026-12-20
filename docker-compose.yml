@@ -1,0 +1,68 @@
+name: webhook-engine
+
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://webhook:webhook@postgres:5432/webhook_engine
+    REDIS_URL: redis://redis:6379
+    OUTBOUND_ALLOW_HTTP: 'true'
+    OUTBOUND_ALLOWED_PRIVATE_HOSTS: receiver
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    migrate: { condition: service_completed_successfully }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: webhook
+      POSTGRES_PASSWORD: webhook
+      POSTGRES_DB: webhook_engine
+    ports: ['5433:5432']
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U webhook -d webhook_engine']
+      interval: 2s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']
+    ports: ['6380:6379']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 20
+
+  migrate:
+    build: { context: ., target: build }
+    command: ['node_modules/.bin/prisma', 'migrate', 'deploy']
+    environment:
+      DATABASE_URL: postgresql://webhook:webhook@postgres:5432/webhook_engine
+    depends_on:
+      postgres: { condition: service_healthy }
+    profiles: ['app']
+
+  api:
+    <<: *app
+    command: ['node', 'dist/server.js']
+    ports: ['3000:3000']
+    profiles: ['app']
+
+  worker:
+    <<: *app
+    command: ['node', 'dist/worker.js']
+    profiles: ['app']
+
+  receiver:
+    build: .
+    command: ['node', 'dist/demo/receiver.js']
+    environment:
+      RECEIVER_PORT: '4000'
+    ports: ['4000:4000']
+    profiles: ['app']
+
+volumes:
+  pgdata:
