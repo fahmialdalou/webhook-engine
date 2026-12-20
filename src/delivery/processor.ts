@@ -62,87 +62,120 @@ export async function processDelivery(deps: ProcessorDeps, job: DeliveryJob): Pr
   });
   if (claimed.count === 0) return { result: 'locked' };
 
-  if (!endpoint.enabled) {
-    await db.delivery.update({
-      where: { id: delivery.id },
-      data: { status: 'DEAD', lockedUntil: null, lastError: 'endpoint disabled', completedAt: now() },
-    });
-    metrics?.attempts.inc({ decision: 'dead' });
-    log.warn('endpoint disabled, delivery moved to dead letters');
-    return { result: 'dead' };
-  }
-
-  const body = buildPayload(event);
-  const { outcome, durationMs, responseBody } = await http.send({
-    url: endpoint.url,
-    headers: sign(endpoint.signingSecret, event.id, body, startedAt),
-    body,
-    timeoutMs: endpoint.timeoutMs,
-  });
-  metrics?.duration.observe(durationMs / 1000);
-
-  const attemptsInRun = job.attempt - delivery.attemptsBeforeReplay;
-  const decision = decide(outcome, attemptsInRun, endpoint.maxAttempts);
-  const finishedAt = now();
-  const delayMs =
-    decision.action === 'retry'
-      ? nextDelayMs(
-          attemptsInRun,
-          { baseMs: endpoint.backoffBaseMs, maxMs: endpoint.backoffMaxMs },
-          outcome.kind === 'http_error' ? outcome.retryAfterMs : undefined,
-          deps.random,
-        )
-      : 0;
-
-  const statusCode = outcome.kind === 'success' || outcome.kind === 'http_error' ? outcome.statusCode : null;
-  const error = outcome.kind === 'success' ? null : describe(outcome);
-
-  await db.$transaction([
-    db.deliveryAttempt.create({
-      data: {
-        deliveryId: delivery.id,
-        attemptNumber: job.attempt,
-        startedAt,
-        durationMs,
-        statusCode,
-        error,
-        responseBody: responseBody ?? null,
-      },
-    }),
-    db.delivery.update({
-      where: { id: delivery.id },
-      data: {
-        attemptCount: job.attempt,
-        lockedUntil: null,
-        lastError: decision.action === 'dead' ? decision.reason : error,
-        ...(decision.action === 'succeed' && { status: 'SUCCEEDED', completedAt: finishedAt, nextAttemptAt: null }),
-        ...(decision.action === 'dead' && { status: 'DEAD', completedAt: finishedAt, nextAttemptAt: null }),
-        ...(decision.action === 'retry' && {
-          status: 'RETRYING',
-          nextAttemptAt: new Date(finishedAt.getTime() + delayMs),
+  const runClaimedAttempt = async (): Promise<ProcessResult> => {
+    if (!endpoint.enabled) {
+      // Recorded as a consumed attempt so that a later replay schedules a new attempt number,
+      // and therefore a new job id, instead of colliding with this one.
+      await db.$transaction([
+        db.deliveryAttempt.create({
+          data: {
+            deliveryId: delivery.id,
+            attemptNumber: job.attempt,
+            startedAt,
+            durationMs: 0,
+            error: 'endpoint disabled',
+          },
         }),
-      },
-    }),
-  ]);
-
-  switch (decision.action) {
-    case 'succeed':
-      metrics?.attempts.inc({ decision: 'success' });
-      log.info({ statusCode, durationMs }, 'delivery succeeded');
-      return { result: 'succeeded' };
-    case 'dead':
+        db.delivery.update({
+          where: { id: delivery.id },
+          data: {
+            status: 'DEAD',
+            attemptCount: job.attempt,
+            lockedUntil: null,
+            lastError: 'endpoint disabled',
+            completedAt: now(),
+            nextAttemptAt: null,
+          },
+        }),
+      ]);
       metrics?.attempts.inc({ decision: 'dead' });
-      log.warn({ reason: decision.reason }, 'delivery moved to dead letters');
+      log.warn('endpoint disabled, delivery moved to dead letters');
       return { result: 'dead' };
-    case 'retry':
-      metrics?.attempts.inc({ decision: 'retry' });
-      try {
-        await scheduler.schedule(delivery.id, job.attempt + 1, delayMs);
-      } catch (scheduleError) {
-        // The delivery row already records nextAttemptAt, so the reconciler will re-enqueue it.
-        log.error({ err: scheduleError }, 'failed to schedule retry; reconciler will recover it');
-      }
-      log.info({ delayMs, error }, 'delivery retry scheduled');
-      return { result: 'retry_scheduled', delayMs };
+    }
+
+    const body = buildPayload(event);
+    const { outcome, durationMs, responseBody } = await http.send({
+      url: endpoint.url,
+      headers: sign(endpoint.signingSecret, event.id, body, startedAt),
+      body,
+      timeoutMs: endpoint.timeoutMs,
+    });
+    metrics?.duration.observe(durationMs / 1000);
+
+    const attemptsInRun = job.attempt - delivery.attemptsBeforeReplay;
+    const decision = decide(outcome, attemptsInRun, endpoint.maxAttempts);
+    const finishedAt = now();
+    const delayMs =
+      decision.action === 'retry'
+        ? nextDelayMs(
+            attemptsInRun,
+            { baseMs: endpoint.backoffBaseMs, maxMs: endpoint.backoffMaxMs },
+            outcome.kind === 'http_error' ? outcome.retryAfterMs : undefined,
+            deps.random,
+          )
+        : 0;
+
+    const statusCode = outcome.kind === 'success' || outcome.kind === 'http_error' ? outcome.statusCode : null;
+    const error = outcome.kind === 'success' ? null : describe(outcome);
+
+    await db.$transaction([
+      db.deliveryAttempt.create({
+        data: {
+          deliveryId: delivery.id,
+          attemptNumber: job.attempt,
+          startedAt,
+          durationMs,
+          statusCode,
+          error,
+          responseBody: responseBody ?? null,
+        },
+      }),
+      db.delivery.update({
+        where: { id: delivery.id },
+        data: {
+          attemptCount: job.attempt,
+          lockedUntil: null,
+          lastError: decision.action === 'dead' ? decision.reason : error,
+          ...(decision.action === 'succeed' && { status: 'SUCCEEDED', completedAt: finishedAt, nextAttemptAt: null }),
+          ...(decision.action === 'dead' && { status: 'DEAD', completedAt: finishedAt, nextAttemptAt: null }),
+          ...(decision.action === 'retry' && {
+            status: 'RETRYING',
+            nextAttemptAt: new Date(finishedAt.getTime() + delayMs),
+          }),
+        },
+      }),
+    ]);
+
+    switch (decision.action) {
+      case 'succeed':
+        metrics?.attempts.inc({ decision: 'success' });
+        log.info({ statusCode, durationMs }, 'delivery succeeded');
+        return { result: 'succeeded' };
+      case 'dead':
+        metrics?.attempts.inc({ decision: 'dead' });
+        log.warn({ reason: decision.reason }, 'delivery moved to dead letters');
+        return { result: 'dead' };
+      case 'retry':
+        metrics?.attempts.inc({ decision: 'retry' });
+        try {
+          await scheduler.schedule(delivery.id, job.attempt + 1, delayMs);
+        } catch (scheduleError) {
+          // The delivery row already records nextAttemptAt, so the reconciler will re-enqueue it.
+          log.error({ err: scheduleError }, 'failed to schedule retry; reconciler will recover it');
+        }
+        log.info({ delayMs, error }, 'delivery retry scheduled');
+        return { result: 'retry_scheduled', delayMs };
+    }
+  };
+
+  try {
+    return await runClaimedAttempt();
+  } catch (error) {
+    // Release the lease so a retry of this job can claim the attempt again instead of
+    // finding it locked until the lease expires.
+    await db.delivery
+      .updateMany({ where: { id: delivery.id, attemptCount: job.attempt - 1 }, data: { lockedUntil: null } })
+      .catch((releaseError: unknown) => log.error({ err: releaseError }, 'failed to release lease'));
+    throw error;
   }
 }

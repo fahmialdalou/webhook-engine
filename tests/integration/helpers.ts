@@ -34,23 +34,23 @@ export async function truncate(db: Db) {
   );
 }
 
-export type ScheduledCall = { deliveryId: string; attempt: number; delayMs: number; replaceFailed: boolean };
+export type ScheduledCall = { deliveryId: string; attempt: number; delayMs: number; replaceFinished: boolean };
 
 export function recordingScheduler(): DeliveryScheduler & { calls: ScheduledCall[]; fail: boolean } {
   const scheduler = {
     calls: [] as ScheduledCall[],
     fail: false,
-    async schedule(deliveryId: string, attempt: number, delayMs: number, options?: { replaceFailed?: boolean }) {
+    async schedule(deliveryId: string, attempt: number, delayMs: number, options?: { replaceFinished?: boolean }) {
       if (scheduler.fail) throw new Error('redis unavailable');
-      scheduler.calls.push({ deliveryId, attempt, delayMs, replaceFailed: options?.replaceFailed ?? false });
+      scheduler.calls.push({ deliveryId, attempt, delayMs, replaceFinished: options?.replaceFinished ?? false });
     },
   };
   return scheduler;
 }
 
-export async function createTestApp(db: Db, scheduler: DeliveryScheduler) {
+export async function createTestApp(db: Db, scheduler: DeliveryScheduler, env: Partial<typeof testEnv> = {}) {
   return buildApp({
-    env: testEnv,
+    env: { ...testEnv, ...env },
     db,
     scheduler,
     metrics: createApiMetrics(async () => ({})),

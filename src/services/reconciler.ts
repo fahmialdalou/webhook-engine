@@ -29,7 +29,7 @@ export async function reconcileOnce(
   let scheduled = 0;
   for (const delivery of overdue) {
     try {
-      await deps.scheduler.schedule(delivery.id, delivery.attemptCount + 1, 0, { replaceFailed: true });
+      await deps.scheduler.schedule(delivery.id, delivery.attemptCount + 1, 0, { replaceFinished: true });
       scheduled += 1;
     } catch (error) {
       deps.logger.warn({ err: error, deliveryId: delivery.id }, 'reconciler could not enqueue');

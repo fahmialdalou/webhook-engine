@@ -24,7 +24,13 @@ const http = createHttpClient({
 
 const worker = new Worker<DeliveryJob>(
   env.QUEUE_NAME,
-  async (job) => processDelivery({ db, http, scheduler, logger, metrics }, job.data),
+  async (job) => {
+    const outcome = await processDelivery({ db, http, scheduler, logger, metrics }, job.data);
+    // Another worker (or a stalled earlier run) holds the lease. Failing the job makes BullMQ retry
+    // it with backoff until the lease is released or expires, instead of completing it unprocessed.
+    if (outcome.result === 'locked') throw new Error('attempt is leased by another worker');
+    return outcome;
+  },
   { connection: createRedis(env.REDIS_URL), concurrency: env.WORKER_CONCURRENCY },
 );
 
@@ -33,14 +39,14 @@ worker.on('failed', (job, error) =>
 );
 worker.on('error', (error) => logger.error({ err: error }, 'worker error'));
 
-let reconciling = false;
+let reconciling: Promise<void> | undefined;
 const reconcileTimer = setInterval(() => {
   if (reconciling) return;
-  reconciling = true;
-  reconcileOnce({ db, scheduler, logger }, env.RECONCILE_GRACE_MS)
+  reconciling = reconcileOnce({ db, scheduler, logger }, env.RECONCILE_GRACE_MS)
+    .then(() => undefined)
     .catch((error: unknown) => logger.error({ err: error }, 'reconcile failed'))
     .finally(() => {
-      reconciling = false;
+      reconciling = undefined;
     });
 }, env.RECONCILE_INTERVAL_MS);
 
@@ -64,9 +70,9 @@ metricsServer.listen(env.WORKER_METRICS_PORT, env.HOST);
 registerShutdown(logger, env.SHUTDOWN_TIMEOUT_MS, [
   {
     name: 'reconciler',
-    run: () => {
+    run: async () => {
       clearInterval(reconcileTimer);
-      return Promise.resolve();
+      await reconciling;
     },
   },
   // Worker.close() waits for in-flight deliveries to finish before resolving.

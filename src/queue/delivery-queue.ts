@@ -6,10 +6,16 @@ export type DeliveryJob = { deliveryId: string; attempt: number };
 export interface DeliveryScheduler {
   /**
    * Enqueues one attempt. Job ids are deterministic, so scheduling the same attempt twice is a no-op.
-   * With replaceFailed, a job left in BullMQ's failed set (infrastructure errors exhausted its job
-   * retries) is removed first so the attempt can run again.
+   * With replaceFinished, a job for the same attempt that already completed or failed is removed first,
+   * because BullMQ silently ignores an add whose id still exists. The processor's checks make
+   * re-running a finished attempt safe.
    */
-  schedule(deliveryId: string, attempt: number, delayMs: number, options?: { replaceFailed?: boolean }): Promise<void>;
+  schedule(
+    deliveryId: string,
+    attempt: number,
+    delayMs: number,
+    options?: { replaceFinished?: boolean },
+  ): Promise<void>;
 }
 
 export function deliveryJobId(deliveryId: string, attempt: number): string {
@@ -36,9 +42,9 @@ export function queueScheduler(queue: Queue<DeliveryJob>, timeoutMs = 2_000): De
     async schedule(deliveryId, attempt, delayMs, options) {
       const jobId = deliveryJobId(deliveryId, attempt);
       const enqueue = async () => {
-        if (options?.replaceFailed) {
+        if (options?.replaceFinished) {
           const existing = await queue.getJob(jobId);
-          if (existing && (await existing.isFailed())) await existing.remove();
+          if (existing && ((await existing.isFailed()) || (await existing.isCompleted()))) await existing.remove();
         }
         await queue.add('deliver', { deliveryId, attempt }, { jobId, delay: Math.max(0, delayMs) });
       };

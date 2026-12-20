@@ -91,7 +91,7 @@ describe('processDelivery', () => {
     const result = await processDelivery(deps(), { deliveryId: delivery.id, attempt: 1 });
 
     expect(result).toEqual({ result: 'retry_scheduled', delayMs: 500 });
-    expect(scheduler.calls).toEqual([{ deliveryId: delivery.id, attempt: 2, delayMs: 500, replaceFailed: false }]);
+    expect(scheduler.calls).toEqual([{ deliveryId: delivery.id, attempt: 2, delayMs: 500, replaceFinished: false }]);
     const stored = await db.delivery.findUniqueOrThrow({ where: { id: delivery.id } });
     expect(stored).toMatchObject({ status: 'RETRYING', attemptCount: 1, lastError: 'HTTP 503', lockedUntil: null });
   });
@@ -170,11 +170,31 @@ describe('processDelivery', () => {
     expect(receiver.requests).toHaveLength(1);
   });
 
-  it('dead-letters deliveries for a disabled endpoint without sending', async () => {
+  it('dead-letters deliveries for a disabled endpoint without sending, as a consumed attempt', async () => {
     receiver = await startReceiver(respond(200));
     const { delivery } = await seed(receiver.url, { enabled: false });
     expect(await processDelivery(deps(), { deliveryId: delivery.id, attempt: 1 })).toEqual({ result: 'dead' });
     expect(receiver.requests).toHaveLength(0);
+    const stored = await db.delivery.findUniqueOrThrow({ where: { id: delivery.id } });
+    expect(stored).toMatchObject({ status: 'DEAD', attemptCount: 1, lastError: 'endpoint disabled' });
+    expect(await replayDelivery({ db, scheduler }, delivery.id)).toEqual({ attempt: 2 });
+  });
+
+  it('releases the lease when the attempt fails unexpectedly, so a retry can claim it', async () => {
+    receiver = await startReceiver(respond(200));
+    const { delivery } = await seed(receiver.url);
+    const exploding = {
+      send: () => Promise.reject(new Error('unexpected failure')),
+      close: () => Promise.resolve(),
+    };
+
+    await expect(
+      processDelivery({ ...deps(), http: exploding }, { deliveryId: delivery.id, attempt: 1 }),
+    ).rejects.toThrow('unexpected failure');
+    const afterFailure = await db.delivery.findUniqueOrThrow({ where: { id: delivery.id } });
+    expect(afterFailure).toMatchObject({ lockedUntil: null, attemptCount: 0, status: 'PENDING' });
+
+    expect(await processDelivery(deps(), { deliveryId: delivery.id, attempt: 1 })).toEqual({ result: 'succeeded' });
   });
 
   it('blocks targets that resolve to private addresses at connection time', async () => {
@@ -225,7 +245,9 @@ describe('reconcileOnce', () => {
     });
 
     expect(await reconcileOnce({ db, scheduler, logger }, 60_000)).toBe(1);
-    expect(scheduler.calls).toEqual([{ deliveryId: overdue.delivery.id, attempt: 1, delayMs: 0, replaceFailed: true }]);
+    expect(scheduler.calls).toEqual([
+      { deliveryId: overdue.delivery.id, attempt: 1, delayMs: 0, replaceFinished: true },
+    ]);
     expect(fresh.delivery.id).not.toBe(overdue.delivery.id);
   });
 });
