@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Security
+
+- Signing secrets are encrypted at rest with AES-256-GCM, bound to their table and row. Keys come from the new required `SECRETS_ENCRYPTION_KEYS` setting, which supports rotation.
+- `pnpm secrets:reencrypt` encrypts existing plaintext secrets and moves secrets to the current key; plaintext values remain readable until it has run.
+
 ## [0.1.1] - 2026-12-20
 
 ### Fixed

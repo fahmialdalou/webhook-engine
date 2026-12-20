@@ -4,27 +4,32 @@ import { processDelivery, type ProcessorDeps } from '../../src/delivery/processo
 import { verify } from '../../src/domain/signature.js';
 import { reconcileOnce } from '../../src/services/reconciler.js';
 import { replayDelivery } from '../../src/services/replay.js';
-import { createTestDb, logger, recordingScheduler, respond, startReceiver, truncate } from './helpers.js';
+import { createTestDb, logger, recordingScheduler, respond, secrets, startReceiver, truncate } from './helpers.js';
 
 const db = createTestDb();
 const http = createHttpClient({ allowHttp: true, allowedPrivateHosts: ['127.0.0.1'] });
 let scheduler = recordingScheduler();
 let receiver: Awaited<ReturnType<typeof startReceiver>> | undefined;
 
-const deps = (): ProcessorDeps => ({ db, http, scheduler, logger, random: () => 0.5 });
+const deps = (): ProcessorDeps => ({ db, secrets, http, scheduler, logger, random: () => 0.5 });
+const ENDPOINT_SECRET = 'whsec_ZW5kcG9pbnQtc2VjcmV0';
 
 async function seed(
   url: string,
-  overrides: Partial<{ maxAttempts: number; enabled: boolean; timeoutMs: number }> = {},
+  overrides: Partial<{ maxAttempts: number; enabled: boolean; timeoutMs: number; plaintextSecret: boolean }> = {},
 ) {
+  const endpointId = crypto.randomUUID();
   const source = await db.source.create({
     data: { name: `s-${crypto.randomUUID()}`, signingSecret: 'whsec_c2VjcmV0' },
   });
   const endpoint = await db.endpoint.create({
     data: {
+      id: endpointId,
       url,
       eventTypes: ['*'],
-      signingSecret: 'whsec_ZW5kcG9pbnQtc2VjcmV0',
+      signingSecret: overrides.plaintextSecret
+        ? ENDPOINT_SECRET
+        : secrets.encrypt(ENDPOINT_SECRET, { table: 'endpoint', id: endpointId }),
       maxAttempts: overrides.maxAttempts ?? 3,
       backoffBaseMs: 1_000,
       backoffMaxMs: 10_000,
@@ -65,8 +70,9 @@ describe('processDelivery', () => {
 
     const [request] = receiver.requests;
     expect(request?.headers['webhook-id']).toBe(event.id);
+    expect(endpoint.signingSecret).toMatch(/^enc:v1:test-1:/);
     const verification = verify(
-      endpoint.signingSecret,
+      ENDPOINT_SECRET,
       {
         'webhook-id': String(request?.headers['webhook-id']),
         'webhook-timestamp': String(request?.headers['webhook-timestamp']),
@@ -82,6 +88,12 @@ describe('processDelivery', () => {
     expect(stored.status).toBe('SUCCEEDED');
     expect(stored.attempts).toHaveLength(1);
     expect(stored.attempts[0]?.statusCode).toBe(200);
+  });
+
+  it('still delivers for an endpoint whose secret predates encryption', async () => {
+    receiver = await startReceiver(respond(200));
+    const { delivery } = await seed(`${receiver.url}/hook`, { plaintextSecret: true });
+    expect(await processDelivery(deps(), { deliveryId: delivery.id, attempt: 1 })).toEqual({ result: 'succeeded' });
   });
 
   it('schedules a retry with backoff after a 503', async () => {

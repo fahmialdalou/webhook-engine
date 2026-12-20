@@ -6,6 +6,7 @@ import { processDelivery } from './delivery/processor.js';
 import { createDb } from './lib/db.js';
 import { createLogger } from './lib/logger.js';
 import { createRedis } from './lib/redis.js';
+import { createSecretBox } from './lib/secret-box.js';
 import { registerShutdown } from './lib/shutdown.js';
 import { createWorkerMetrics } from './metrics.js';
 import { createDeliveryQueue, queueScheduler, type DeliveryJob } from './queue/delivery-queue.js';
@@ -17,6 +18,7 @@ const db = createDb(env.DATABASE_URL);
 const queue = createDeliveryQueue(env.QUEUE_NAME, env.REDIS_URL);
 const scheduler = queueScheduler(queue);
 const metrics = createWorkerMetrics();
+const secrets = createSecretBox(env.SECRETS_ENCRYPTION_KEYS);
 const http = createHttpClient({
   allowHttp: env.OUTBOUND_ALLOW_HTTP,
   allowedPrivateHosts: env.OUTBOUND_ALLOWED_PRIVATE_HOSTS,
@@ -25,7 +27,7 @@ const http = createHttpClient({
 const worker = new Worker<DeliveryJob>(
   env.QUEUE_NAME,
   async (job) => {
-    const outcome = await processDelivery({ db, http, scheduler, logger, metrics }, job.data);
+    const outcome = await processDelivery({ db, secrets, http, scheduler, logger, metrics }, job.data);
     // Another worker (or a stalled earlier run) holds the lease. Failing the job makes BullMQ retry
     // it with backoff until the lease is released or expires, instead of completing it unprocessed.
     if (outcome.result === 'locked') throw new Error('attempt is leased by another worker');

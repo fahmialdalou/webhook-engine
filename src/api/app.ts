@@ -20,10 +20,12 @@ import { adminAuth } from './auth.js';
 import { adminRoutes } from './routes/admin.js';
 import { healthRoutes } from './routes/health.js';
 import { ingestRoutes } from './routes/ingest.js';
+import type { SecretBox } from '../lib/secret-box.js';
 
 export type AppDeps = {
   env: Env;
   db: Db;
+  secrets: SecretBox;
   scheduler: DeliveryScheduler;
   metrics: ApiMetrics;
   rateLimitRedis?: Redis;

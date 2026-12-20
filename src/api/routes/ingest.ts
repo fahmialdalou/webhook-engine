@@ -22,7 +22,7 @@ const ingestResponse = z.object({
 });
 
 export const ingestRoutes: FastifyPluginAsyncZod<{ deps: AppDeps }> = async (app, { deps }) => {
-  const { env, db } = deps;
+  const { env, db, secrets } = deps;
 
   // Signatures are computed over the exact bytes received, so the body must stay raw until verified.
   app.removeContentTypeParser('application/json');
@@ -66,7 +66,12 @@ export const ingestRoutes: FastifyPluginAsyncZod<{ deps: AppDeps }> = async (app
       // Unknown sources get the same response as bad signatures so source ids cannot be probed.
       if (!source) throw unauthorized('Signature verification failed');
 
-      const verification = verify(source.signingSecret, request.headers, rawBody, env.SIGNATURE_TOLERANCE_SECONDS);
+      const verification = verify(
+        secrets.decrypt(source.signingSecret, { table: 'source', id: source.id }),
+        request.headers,
+        rawBody,
+        env.SIGNATURE_TOLERANCE_SECONDS,
+      );
       if (!verification.ok) {
         deps.metrics.ingested.inc({ result: 'rejected' });
         request.log.warn({ reason: verification.reason, sourceId: source.id }, 'signature rejected');

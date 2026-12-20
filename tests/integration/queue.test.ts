@@ -5,7 +5,16 @@ import { processDelivery } from '../../src/delivery/processor.js';
 import { sign } from '../../src/domain/signature.js';
 import { createRedis } from '../../src/lib/redis.js';
 import { createDeliveryQueue, queueScheduler, type DeliveryJob } from '../../src/queue/delivery-queue.js';
-import { TEST_REDIS_URL, auth, createTestApp, createTestDb, logger, startReceiver, truncate } from './helpers.js';
+import {
+  TEST_REDIS_URL,
+  auth,
+  createTestApp,
+  createTestDb,
+  logger,
+  startReceiver,
+  truncate,
+  secrets,
+} from './helpers.js';
 
 const db = createTestDb();
 const queueName = `test-${crypto.randomUUID()}`;
@@ -33,7 +42,7 @@ describe('end to end through BullMQ', () => {
     });
     const worker = new Worker<DeliveryJob>(
       queueName,
-      async (job) => processDelivery({ db, http, scheduler, logger }, job.data),
+      async (job) => processDelivery({ db, secrets, http, scheduler, logger }, job.data),
       { connection: workerConnection, concurrency: 4 },
     );
     const app = await createTestApp(db, scheduler);
@@ -77,7 +86,7 @@ describe('end to end through BullMQ', () => {
     });
     const worker = new Worker<DeliveryJob>(
       queueName,
-      async (job) => processDelivery({ db, http, scheduler, logger }, job.data),
+      async (job) => processDelivery({ db, secrets, http, scheduler, logger }, job.data),
       { connection: workerConnection, concurrency: 2 },
     );
     const app = await createTestApp(db, scheduler);

@@ -14,6 +14,7 @@
     "dev:worker": "tsx watch --env-file-if-exists=.env src/worker.ts",
     "dev:receiver": "tsx src/demo/receiver.ts",
     "demo": "tsx scripts/demo.ts",
+    "secrets:reencrypt": "tsx --env-file-if-exists=.env src/reencrypt-secrets.ts",
     "build": "prisma generate && tsc -p tsconfig.build.json",
     "start:api": "node dist/server.js",
     "start:worker": "node dist/worker.js",

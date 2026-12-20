@@ -35,7 +35,7 @@ const security = [{ adminKey: [] }];
 const errors = { 400: errorResponse, 401: errorResponse, 404: errorResponse, 409: errorResponse };
 
 export const adminRoutes: FastifyPluginAsyncZod<{ deps: AppDeps }> = async (app, { deps }) => {
-  const { db, env } = deps;
+  const { db, env, secrets } = deps;
   const outboundPolicy = {
     allowHttp: env.OUTBOUND_ALLOW_HTTP,
     allowedPrivateHosts: env.OUTBOUND_ALLOWED_PRIVATE_HOSTS,
@@ -71,8 +71,12 @@ export const adminRoutes: FastifyPluginAsyncZod<{ deps: AppDeps }> = async (app,
     },
     async (request, reply) => {
       try {
-        const source = await db.source.create({ data: { name: request.body.name, signingSecret: generateSecret() } });
-        return await reply.status(201).send({ ...toSource(source), signingSecret: source.signingSecret });
+        const id = crypto.randomUUID();
+        const signingSecret = generateSecret();
+        const source = await db.source.create({
+          data: { id, name: request.body.name, signingSecret: secrets.encrypt(signingSecret, { table: 'source', id }) },
+        });
+        return await reply.status(201).send({ ...toSource(source), signingSecret });
       } catch (error) {
         if (isUniqueViolation(error)) throw conflict('A source with this name already exists');
         throw error;
@@ -103,16 +107,19 @@ export const adminRoutes: FastifyPluginAsyncZod<{ deps: AppDeps }> = async (app,
       const { description, ...input } = request.body;
       assertUrlAllowed(input.url);
       assertBackoff(input.backoffBaseMs, input.backoffMaxMs);
+      const id = crypto.randomUUID();
+      const signingSecret = generateSecret();
       const endpoint = await db.endpoint.create({
         data: {
           ...withoutUndefined(input),
+          id,
           url: input.url,
           eventTypes: input.eventTypes,
           description: description ?? null,
-          signingSecret: generateSecret(),
+          signingSecret: secrets.encrypt(signingSecret, { table: 'endpoint', id }),
         },
       });
-      return reply.status(201).send({ ...toEndpoint(endpoint), signingSecret: endpoint.signingSecret });
+      return reply.status(201).send({ ...toEndpoint(endpoint), signingSecret });
     },
   );
 

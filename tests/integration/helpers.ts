@@ -4,6 +4,7 @@ import { pino } from 'pino';
 import { loadEnv } from '../../src/config/env.js';
 import { buildApp } from '../../src/api/app.js';
 import { createDb, type Db } from '../../src/lib/db.js';
+import { createSecretBox } from '../../src/lib/secret-box.js';
 import { createApiMetrics } from '../../src/metrics.js';
 import type { DeliveryScheduler } from '../../src/queue/delivery-queue.js';
 import { TEST_DATABASE_URL } from './global-setup.js';
@@ -18,9 +19,12 @@ export const testEnv = loadEnv({
   DATABASE_URL: TEST_DATABASE_URL,
   REDIS_URL: TEST_REDIS_URL,
   ADMIN_API_KEY: ADMIN_KEY,
+  SECRETS_ENCRYPTION_KEYS: `test-1:${Buffer.alloc(32, 7).toString('base64')}`,
   OUTBOUND_ALLOW_HTTP: 'true',
   OUTBOUND_ALLOWED_PRIVATE_HOSTS: '127.0.0.1',
 });
+
+export const secrets = createSecretBox(testEnv.SECRETS_ENCRYPTION_KEYS);
 
 export const auth = { authorization: `Bearer ${ADMIN_KEY}` };
 
@@ -52,6 +56,7 @@ export async function createTestApp(db: Db, scheduler: DeliveryScheduler, env: P
   return buildApp({
     env: { ...testEnv, ...env },
     db,
+    secrets,
     scheduler,
     metrics: createApiMetrics(async () => ({})),
     pingRedis: async () => undefined,

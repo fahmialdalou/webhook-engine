@@ -19,6 +19,6 @@ Please report vulnerabilities privately through [GitHub security advisories](htt
 
 ## Known gaps
 
-- Signing secrets are stored unencrypted in PostgreSQL.
+- Signing secrets are encrypted at rest (AES-256-GCM, bound to their row), but the key is read from the environment rather than a KMS. Someone with both the database and the process environment can read them.
 - A single admin key with full access; no roles or audit log.
 - The rate limiter fails open when Redis is unavailable.

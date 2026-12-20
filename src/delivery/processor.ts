@@ -1,5 +1,6 @@
 import type { Logger } from 'pino';
 import type { Db } from '../lib/db.js';
+import type { SecretBox } from '../lib/secret-box.js';
 import { nextDelayMs } from '../domain/backoff.js';
 import { decide, describe } from '../domain/retry.js';
 import { sign } from '../domain/signature.js';
@@ -9,6 +10,7 @@ import type { DeliveryHttpClient } from './http-client.js';
 
 export type ProcessorDeps = {
   db: Db;
+  secrets: SecretBox;
   http: DeliveryHttpClient;
   scheduler: DeliveryScheduler;
   logger: Logger;
@@ -96,7 +98,12 @@ export async function processDelivery(deps: ProcessorDeps, job: DeliveryJob): Pr
     const body = buildPayload(event);
     const { outcome, durationMs, responseBody } = await http.send({
       url: endpoint.url,
-      headers: sign(endpoint.signingSecret, event.id, body, startedAt),
+      headers: sign(
+        deps.secrets.decrypt(endpoint.signingSecret, { table: 'endpoint', id: endpoint.id }),
+        event.id,
+        body,
+        startedAt,
+      ),
       body,
       timeoutMs: endpoint.timeoutMs,
     });

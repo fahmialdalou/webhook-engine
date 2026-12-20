@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseKeyring } from '../lib/secret-box.js';
 
 const booleanString = z
   .enum(['true', 'false'])
@@ -24,6 +25,14 @@ const envSchema = z.object({
   DATABASE_URL: z.url(),
   REDIS_URL: z.url(),
   ADMIN_API_KEY: z.string().min(32, 'ADMIN_API_KEY must be at least 32 characters'),
+  SECRETS_ENCRYPTION_KEYS: z.string().transform((value, context) => {
+    try {
+      return parseKeyring(value);
+    } catch (error) {
+      context.addIssue({ code: 'custom', message: (error as Error).message });
+      return z.NEVER;
+    }
+  }),
   QUEUE_NAME: z.string().default('webhook-deliveries'),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(256).default(10),
   SIGNATURE_TOLERANCE_SECONDS: z.coerce.number().int().min(1).default(300),

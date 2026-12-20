@@ -7,6 +7,7 @@ import { registerShutdown } from './lib/shutdown.js';
 import { createApiMetrics } from './metrics.js';
 import { createDeliveryQueue, queueScheduler } from './queue/delivery-queue.js';
 import { Redis } from 'ioredis';
+import { createSecretBox } from './lib/secret-box.js';
 
 const env = loadEnv();
 const logger = createLogger(env, 'api');
@@ -26,6 +27,7 @@ rateLimitRedis.on('error', () => undefined);
 const app = await buildApp({
   env,
   db,
+  secrets: createSecretBox(env.SECRETS_ENCRYPTION_KEYS),
   scheduler: queueScheduler(queue),
   metrics,
   rateLimitRedis,

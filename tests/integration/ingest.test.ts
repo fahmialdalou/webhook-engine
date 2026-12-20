@@ -1,7 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { generateSecret, sign } from '../../src/domain/signature.js';
-import { auth, createTestApp, createTestDb, recordingScheduler, truncate } from './helpers.js';
+import { createSecretBox, parseKeyring } from '../../src/lib/secret-box.js';
+import { reencryptSecrets } from '../../src/services/reencrypt.js';
+import { auth, createTestApp, createTestDb, recordingScheduler, secrets, truncate } from './helpers.js';
 
 const db = createTestDb();
 let scheduler = recordingScheduler();
@@ -212,5 +214,46 @@ describe('rate limiting', () => {
       payload: body,
     });
     expect(provider.statusCode).toBe(202);
+  });
+});
+
+describe('signing secrets at rest', () => {
+  it('stores secrets encrypted and bound to their row, and still verifies with them', async () => {
+    const source = await setup();
+    const stored = await db.source.findUniqueOrThrow({ where: { id: source.id } });
+    expect(stored.signingSecret).toMatch(/^enc:v1:test-1:/);
+    expect(stored.signingSecret).not.toContain(source.signingSecret.slice(6));
+    for (const endpoint of await db.endpoint.findMany()) expect(endpoint.signingSecret).toMatch(/^enc:v1:test-1:/);
+    expect((await send(source, 'evt_enc', orderCreated)).statusCode).toBe(202);
+  });
+
+  it('accepts a legacy plaintext secret, then re-encrypts it without changing it', async () => {
+    const source = await setup();
+    const plaintext = generateSecret();
+    await db.source.update({ where: { id: source.id }, data: { signingSecret: plaintext } });
+    expect((await send({ id: source.id, signingSecret: plaintext }, 'evt_legacy', orderCreated)).statusCode).toBe(202);
+
+    expect(await reencryptSecrets(db, secrets)).toEqual({ sources: 1, endpoints: 0 });
+    expect((await db.source.findUniqueOrThrow({ where: { id: source.id } })).signingSecret).toMatch(/^enc:v1:test-1:/);
+    expect((await send({ id: source.id, signingSecret: plaintext }, 'evt_after', orderCreated)).statusCode).toBe(202);
+    expect(await reencryptSecrets(db, secrets)).toEqual({ sources: 0, endpoints: 0 });
+  });
+
+  it('moves secrets to a new key during rotation', async () => {
+    const source = await setup();
+    const rotated = createSecretBox(
+      parseKeyring(`test-2:${Buffer.alloc(32, 9).toString('base64')},test-1:${Buffer.alloc(32, 7).toString('base64')}`),
+    );
+    expect(await reencryptSecrets(db, rotated)).toEqual({ sources: 1, endpoints: 2 });
+    const stored = await db.source.findUniqueOrThrow({ where: { id: source.id } });
+    expect(stored.signingSecret).toMatch(/^enc:v1:test-2:/);
+    expect(rotated.decrypt(stored.signingSecret, { table: 'source', id: source.id })).toBe(source.signingSecret);
+  });
+
+  it('never returns the stored value from the admin API', async () => {
+    await setup();
+    const listed = await app.inject({ method: 'GET', url: '/v1/endpoints', headers: auth });
+    expect(listed.body).not.toContain('enc:v1:');
+    expect(listed.body).not.toContain('whsec_');
   });
 });

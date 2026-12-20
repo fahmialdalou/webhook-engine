@@ -87,6 +87,7 @@ Requirements: Node.js 22.18+, pnpm, and Docker (Docker Desktop, OrbStack or Coli
 
 ```bash
 cp .env.example .env              # then set ADMIN_API_KEY (openssl rand -hex 32)
+                                  # and SECRETS_ENCRYPTION_KEYS (echo "k1:$(openssl rand -base64 32)")
 pnpm install
 docker compose up -d postgres redis
 pnpm db:migrate
@@ -161,6 +162,7 @@ Every variable is validated at startup, and the process exits with a list of pro
 | ---------------------------------------------- | ------------- | ------------------------------------------------------- |
 | `DATABASE_URL`, `REDIS_URL`                    | —             | Required                                                |
 | `ADMIN_API_KEY`                                | —             | Required, at least 32 characters                        |
+| `SECRETS_ENCRYPTION_KEYS`                      | —             | Required, `id:base64key[,…]`; first key encrypts        |
 | `WORKER_CONCURRENCY`                           | 10            | Concurrent deliveries per worker process                |
 | `SIGNATURE_TOLERANCE_SECONDS`                  | 300           | Accepted clock skew for inbound timestamps              |
 | `INGEST_RATE_LIMIT_PER_MINUTE`                 | 600           | Per source and client IP, stored in Redis               |
@@ -183,6 +185,7 @@ Unit tests cover signing (including the Standard Webhooks reference vector), bac
 - Inbound requests are verified against the raw body with a constant-time comparison. Unknown sources and bad signatures get the same response, so source ids cannot be probed.
 - Outbound targets are checked twice. URLs are validated statically when an endpoint is registered. Each resolved IP is checked again inside the HTTP agent's DNS lookup, so the address that was checked is the address that is connected to. Redirects are not followed.
 - The admin key is compared as a fixed-length digest. Signing secrets are returned only once and redacted from logs.
+- Signing secrets are encrypted at rest with AES-256-GCM. Each value is bound to its table and row id, so a value copied to another row does not decrypt. Keys come from `SECRETS_ENCRYPTION_KEYS`, never from the database; see [ADR 0006](docs/decisions/0006-encrypt-signing-secrets-at-rest.md) for rotation.
 - The runtime image runs as a non-root user.
 
 See [SECURITY.md](SECURITY.md) for the full threat model and how to report issues.
@@ -196,7 +199,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model and how to report issue
 
 ## Known limitations
 
-- Signing secrets are stored in plain text in PostgreSQL. A production deployment should encrypt them with envelope encryption (for example, a KMS).
+- Encryption keys come from an environment variable, not a KMS. Envelope encryption with a KMS-held key-encryption key would keep the key out of the process environment (see ADR 0006).
 - One admin API key, with no tenants or roles.
 - No per-endpoint concurrency limit or circuit breaker. A persistently slow endpoint consumes worker capacity until its deliveries are dead-lettered.
 - No retention job: events and attempts are kept indefinitely.
@@ -207,7 +210,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model and how to report issue
 
 - Per-endpoint circuit breaker and concurrency limits
 - Secret rotation endpoint with a dual-signing window
-- Encrypted secrets and a retention job
+- KMS-backed envelope encryption and a retention job
 - OpenTelemetry tracing from ingestion through delivery
 
 ## License
