@@ -1,0 +1,186 @@
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { generateSecret, sign } from '../../src/domain/signature.js';
+import { auth, createTestApp, createTestDb, recordingScheduler, truncate } from './helpers.js';
+
+const db = createTestDb();
+let scheduler = recordingScheduler();
+let app: FastifyInstance;
+
+async function setup() {
+  await app?.close();
+  scheduler = recordingScheduler();
+  app = await createTestApp(db, scheduler);
+  const source = (
+    await app.inject({ method: 'POST', url: '/v1/sources', headers: auth, payload: { name: 'shop' } })
+  ).json<{ id: string; signingSecret: string }>();
+  await app.inject({
+    method: 'POST',
+    url: '/v1/endpoints',
+    headers: auth,
+    payload: { url: 'https://hooks.example.com/orders', eventTypes: ['order.created'] },
+  });
+  await app.inject({
+    method: 'POST',
+    url: '/v1/endpoints',
+    headers: auth,
+    payload: { url: 'https://audit.example.com/all', eventTypes: ['*'] },
+  });
+  return source;
+}
+
+function send(
+  source: { id: string; signingSecret: string },
+  id: string,
+  payload: object,
+  secret = source.signingSecret,
+) {
+  const body = JSON.stringify(payload);
+  return app.inject({
+    method: 'POST',
+    url: `/v1/sources/${source.id}/events`,
+    headers: { 'content-type': 'application/json', ...sign(secret, id, body) },
+    payload: body,
+  });
+}
+
+const orderCreated = { type: 'order.created', data: { orderId: 1 } };
+
+beforeEach(async () => {
+  await truncate(db);
+});
+
+afterAll(async () => {
+  await app?.close();
+  await db.$disconnect();
+});
+
+describe('POST /v1/sources/:sourceId/events', () => {
+  it('stores the event and fans out to every matching endpoint', async () => {
+    const source = await setup();
+    const response = await send(source, 'evt_1', orderCreated);
+
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({ duplicate: false, deliveries: 2 });
+    expect(await db.delivery.count({ where: { status: 'PENDING' } })).toBe(2);
+    expect(scheduler.calls.map((call) => call.attempt)).toEqual([1, 1]);
+  });
+
+  it('only fans out to endpoints subscribed to the event type', async () => {
+    const source = await setup();
+    const response = await send(source, 'evt_1', { type: 'customer.updated', data: {} });
+    expect(response.json()).toMatchObject({ deliveries: 1 });
+  });
+
+  it('returns the original event for a duplicate webhook-id without new deliveries', async () => {
+    const source = await setup();
+    const first = await send(source, 'evt_1', orderCreated);
+    const second = await send(source, 'evt_1', orderCreated);
+
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toEqual({ eventId: first.json().eventId, duplicate: true, deliveries: 0 });
+    expect(await db.delivery.count()).toBe(2);
+  });
+
+  it('accepts exactly one of many concurrent identical requests', async () => {
+    const source = await setup();
+    const responses = await Promise.all(Array.from({ length: 20 }, () => send(source, 'evt_race', orderCreated)));
+
+    expect(responses.filter((response) => response.statusCode === 202)).toHaveLength(1);
+    expect(responses.filter((response) => response.statusCode === 200)).toHaveLength(19);
+    expect(await db.event.count()).toBe(1);
+    expect(await db.delivery.count()).toBe(2);
+  });
+
+  it('rejects a bad signature, an unknown source and a stale timestamp identically', async () => {
+    const source = await setup();
+    const forged = await send(source, 'evt_1', orderCreated, generateSecret());
+    const unknown = await send({ ...source, id: crypto.randomUUID() }, 'evt_1', orderCreated);
+
+    const body = JSON.stringify(orderCreated);
+    const stale = await app.inject({
+      method: 'POST',
+      url: `/v1/sources/${source.id}/events`,
+      headers: {
+        'content-type': 'application/json',
+        ...sign(source.signingSecret, 'evt_2', body, new Date(Date.now() - 10 * 60_000)),
+      },
+      payload: body,
+    });
+
+    for (const response of [forged, unknown, stale]) {
+      expect(response.statusCode).toBe(401);
+      expect(response.json().error.message).toBe('Signature verification failed');
+    }
+    expect(await db.event.count()).toBe(0);
+  });
+
+  it('rejects signed bodies that do not match the event envelope', async () => {
+    const source = await setup();
+    const response = await send(source, 'evt_1', { type: 'Not A Type!', data: [] });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.code).toBe('invalid_event');
+  });
+
+  it('accepts the event even when the queue is unavailable, leaving it for the reconciler', async () => {
+    const source = await setup();
+    scheduler.fail = true;
+    const response = await send(source, 'evt_1', orderCreated);
+
+    expect(response.statusCode).toBe(202);
+    expect(await db.delivery.count({ where: { status: 'PENDING' } })).toBe(2);
+  });
+});
+
+describe('admin API', () => {
+  it('requires the admin key', async () => {
+    await setup();
+    const missing = await app.inject({ method: 'GET', url: '/v1/endpoints' });
+    const wrong = await app.inject({ method: 'GET', url: '/v1/endpoints', headers: { authorization: 'Bearer nope' } });
+    expect(missing.statusCode).toBe(401);
+    expect(wrong.statusCode).toBe(401);
+  });
+
+  it('refuses endpoints that point at private or metadata addresses', async () => {
+    await setup();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/endpoints',
+      headers: auth,
+      payload: { url: 'http://169.254.169.254/latest/meta-data', eventTypes: ['*'] },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.message).toMatch(/not publicly routable/);
+  });
+
+  it('never returns signing secrets after creation', async () => {
+    await setup();
+    const list = await app.inject({ method: 'GET', url: '/v1/endpoints', headers: auth });
+    expect(list.body).not.toContain('whsec_');
+  });
+
+  it('paginates deliveries with a cursor', async () => {
+    const source = await setup();
+    for (const id of ['a', 'b', 'c']) await send(source, `evt_${id}`, orderCreated);
+
+    const first = await app.inject({ method: 'GET', url: '/v1/deliveries?limit=4', headers: auth });
+    const page1 = first.json<{ data: Array<{ id: string }>; nextCursor: string }>();
+    const second = await app.inject({
+      method: 'GET',
+      url: `/v1/deliveries?limit=4&cursor=${page1.nextCursor}`,
+      headers: auth,
+    });
+    const page2 = second.json<{ data: Array<{ id: string }>; nextCursor: string | null }>();
+
+    expect(page1.data).toHaveLength(4);
+    expect(page2.data).toHaveLength(2);
+    expect(page2.nextCursor).toBeNull();
+    expect(new Set([...page1.data, ...page2.data].map((row) => row.id)).size).toBe(6);
+  });
+
+  it('serves an OpenAPI document', async () => {
+    await setup();
+    const response = await app.inject({ method: 'GET', url: '/docs/json' });
+    expect(response.json().paths).toHaveProperty('/v1/sources/{sourceId}/events');
+  });
+});
