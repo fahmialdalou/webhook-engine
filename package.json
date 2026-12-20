@@ -1,6 +1,6 @@
 {
   "name": "webhook-engine",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Reliable webhook ingestion and delivery: signature verification, idempotency, retries with backoff, dead-lettering and replay.",
   "license": "MIT",

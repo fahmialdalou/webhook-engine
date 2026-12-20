@@ -79,7 +79,7 @@ Delivery retries are business logic, so they are stored in PostgreSQL and schedu
 
 ## Reconciler
 
-Every `RECONCILE_INTERVAL_MS`, the worker selects `PENDING`/`RETRYING` deliveries whose `nextAttemptAt` is older than `RECONCILE_GRACE_MS` and that are not leased, then re-enqueues their next attempt. Deterministic job ids make this idempotent. If the previous job is stuck in BullMQ's failed set, it is removed first.
+Every `RECONCILE_INTERVAL_MS`, the worker selects `PENDING`/`RETRYING` deliveries whose `nextAttemptAt` is older than `RECONCILE_GRACE_MS` and that are not leased, then re-enqueues their next attempt. Deterministic job ids make this idempotent while a job is waiting or delayed. BullMQ ignores an add whose job id still exists, including completed and failed jobs, so the reconciler removes a finished job for the same attempt before re-adding it. The processor's stale, final-state and lease checks make that re-run safe.
 
 It recovers from:
 
@@ -89,17 +89,17 @@ It recovers from:
 
 ## Failure matrix
 
-| Failure                                               | Behaviour                                                                            |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Duplicate event from provider                         | `200`, original event id, nothing new created                                        |
-| Concurrent duplicates                                 | Unique constraint; exactly one `202`                                                 |
-| Bad signature, unknown source, stale timestamp        | `401`, same message for all three                                                    |
-| Redis down during ingestion                           | `202`; deliveries wait in PostgreSQL for the reconciler                              |
-| Redis down for rate limiting                          | Rate limiting is skipped and requests are still accepted                             |
-| PostgreSQL down during ingestion                      | `500`; the provider retries (nothing was acknowledged)                               |
-| Receiver 5xx / 408 / 429 / timeout / connection error | Retry with backoff                                                                   |
-| Receiver 4xx (other) / 3xx                            | Dead-lettered immediately                                                            |
-| Endpoint resolves to a private IP                     | Dead-lettered as `blocked`                                                           |
-| Endpoint disabled                                     | Pending deliveries are dead-lettered on their next attempt and can be replayed later |
-| Worker crash mid-request                              | Lease expires, reconciler re-enqueues; the receiver may see a duplicate              |
-| SIGTERM                                               | HTTP server stops accepting, in-flight jobs finish, connections close                |
+| Failure                                               | Behaviour                                                                                                                                                                                                               |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Duplicate event from provider                         | `200`, original event id, nothing new created                                                                                                                                                                           |
+| Concurrent duplicates                                 | Unique constraint; exactly one `202`                                                                                                                                                                                    |
+| Bad signature, unknown source, stale timestamp        | `401`, same message for all three                                                                                                                                                                                       |
+| Redis down during ingestion                           | `202`; deliveries wait in PostgreSQL for the reconciler                                                                                                                                                                 |
+| Redis down for rate limiting                          | Rate limiting is skipped and requests are still accepted                                                                                                                                                                |
+| PostgreSQL down during ingestion                      | `500`; the provider retries (nothing was acknowledged)                                                                                                                                                                  |
+| Receiver 5xx / 408 / 429 / timeout / connection error | Retry with backoff                                                                                                                                                                                                      |
+| Receiver 4xx (other) / 3xx                            | Dead-lettered immediately                                                                                                                                                                                               |
+| Endpoint resolves to a private IP                     | Dead-lettered as `blocked`                                                                                                                                                                                              |
+| Endpoint disabled                                     | Pending deliveries are dead-lettered on their next attempt, recorded as a consumed attempt, and can be replayed once the endpoint is re-enabled                                                                         |
+| Worker crash mid-request                              | BullMQ's stalled-job check re-runs the job; it fails while the lease is held and is retried until the lease expires, then sends again. The receiver may see a duplicate                                                 |
+| SIGTERM                                               | HTTP server stops accepting, in-flight jobs and any running reconcile pass finish, connections close. `SHUTDOWN_TIMEOUT_MS` (default 40 s) exceeds the longest endpoint timeout, and Compose allows 45 s before SIGKILL |

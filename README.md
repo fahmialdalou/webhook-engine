@@ -79,7 +79,7 @@ Every attempt for the same event carries the same `webhook-id` header, so receiv
 
 **Retries are bounded.** After `maxAttempts` attempts (default 8), or on a permanent failure, a delivery is moved to `DEAD` and stays there until it is replayed.
 
-**Within one attempt, at most one sender.** A worker claims an attempt with a conditional update and a short lease. A second job for the same attempt, from a duplicate enqueue or the reconciler, does not send.
+**Within one attempt, at most one sender.** A worker claims an attempt with a conditional update and a lease of the endpoint timeout plus 5 seconds. Because the outbound request is aborted at the endpoint timeout, the lease always outlives it. A second job for the same attempt (a stalled-job re-run or a reconciler re-enqueue) finds the lease held, fails, and is retried by BullMQ until the lease is released.
 
 ## Getting started
 
@@ -127,20 +127,20 @@ It then points the `/gone` endpoint to a working URL and replays the dead delive
 
 All `/v1` routes except ingestion need `Authorization: Bearer $ADMIN_API_KEY`. The full spec is served at `/docs` and `/docs/json`.
 
-| Method  | Path                            | Purpose                                                           |
-| ------- | ------------------------------- | ----------------------------------------------------------------- |
-| `POST`  | `/v1/sources/:sourceId/events`  | Ingest a signed event (Standard Webhooks headers)                 |
-| `POST`  | `/v1/sources`                   | Register a source; the signing secret is returned only once       |
-| `POST`  | `/v1/endpoints`                 | Register an endpoint with its event types and retry policy        |
-| `PATCH` | `/v1/endpoints/:id`             | Update an endpoint; `enabled: false` stops deliveries immediately |
-| `GET`   | `/v1/events/:id`                | Event with its deliveries                                         |
-| `POST`  | `/v1/events/:id/replay`         | Replay every dead delivery of an event                            |
-| `GET`   | `/v1/deliveries?status=DEAD`    | Dead-letter queue (cursor pagination)                             |
-| `GET`   | `/v1/deliveries/:id`            | Delivery with full attempt history                                |
-| `POST`  | `/v1/deliveries/:id/replay`     | Replay one delivery with a fresh attempt budget                   |
-| `POST`  | `/v1/dead-letters/replay`       | Bulk replay, optionally for one endpoint                          |
-| `GET`   | `/health/live`, `/health/ready` | Liveness and readiness (database and Redis)                       |
-| `GET`   | `/metrics`                      | Prometheus metrics (the worker serves its own on `:9464`)         |
+| Method  | Path                            | Purpose                                                                                                                 |
+| ------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `POST`  | `/v1/sources/:sourceId/events`  | Ingest a signed event (Standard Webhooks headers)                                                                       |
+| `POST`  | `/v1/sources`                   | Register a source; the signing secret is returned only once                                                             |
+| `POST`  | `/v1/endpoints`                 | Register an endpoint with its event types and retry policy                                                              |
+| `PATCH` | `/v1/endpoints/:id`             | Update an endpoint; `enabled: false` dead-letters queued deliveries (replayable); a request already in flight completes |
+| `GET`   | `/v1/events/:id`                | Event with its deliveries                                                                                               |
+| `POST`  | `/v1/events/:id/replay`         | Replay every dead delivery of an event                                                                                  |
+| `GET`   | `/v1/deliveries?status=DEAD`    | Dead-letter queue (cursor pagination)                                                                                   |
+| `GET`   | `/v1/deliveries/:id`            | Delivery with full attempt history                                                                                      |
+| `POST`  | `/v1/deliveries/:id/replay`     | Replay one delivery with a fresh attempt budget                                                                         |
+| `POST`  | `/v1/dead-letters/replay`       | Bulk replay, optionally for one endpoint                                                                                |
+| `GET`   | `/health/live`, `/health/ready` | Liveness and readiness (database and Redis)                                                                             |
+| `GET`   | `/metrics`                      | Prometheus metrics (the worker serves its own on `:9464`)                                                               |
 
 Sending an event:
 
@@ -163,7 +163,7 @@ Every variable is validated at startup, and the process exits with a list of pro
 | `ADMIN_API_KEY`                                | —             | Required, at least 32 characters                        |
 | `WORKER_CONCURRENCY`                           | 10            | Concurrent deliveries per worker process                |
 | `SIGNATURE_TOLERANCE_SECONDS`                  | 300           | Accepted clock skew for inbound timestamps              |
-| `INGEST_RATE_LIMIT_PER_MINUTE`                 | 600           | Per source, stored in Redis                             |
+| `INGEST_RATE_LIMIT_PER_MINUTE`                 | 600           | Per source and client IP, stored in Redis               |
 | `RECONCILE_INTERVAL_MS` / `RECONCILE_GRACE_MS` | 30000 / 60000 | How often and how late before a delivery is re-enqueued |
 | `OUTBOUND_ALLOW_HTTP`                          | false         | Allow `http://` endpoints (local development only)      |
 | `OUTBOUND_ALLOWED_PRIVATE_HOSTS`               | empty         | Hostnames exempt from the private-address check         |

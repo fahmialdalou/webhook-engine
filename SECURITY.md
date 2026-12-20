@@ -13,7 +13,7 @@ Please report vulnerabilities privately through [GitHub security advisories](htt
 | Probing for valid source ids | Unknown sources and bad signatures return identical `401` responses                                  |
 | SSRF through endpoint URLs   | Scheme and literal-IP validation; every resolved address is checked at connection time; no redirects |
 | Oversized payloads           | 256 KB ingest body limit; outbound response bodies read up to 1 KB                                   |
-| Ingestion floods             | Per-source rate limit in Redis                                                                       |
+| Ingestion floods             | Rate limit per source and client IP in Redis, applied before signature verification                  |
 | Secret leakage in logs       | Authorization and signature headers and secrets are redacted by the logger                           |
 | Admin API misuse             | Bearer key compared as a fixed-length digest                                                         |
 
