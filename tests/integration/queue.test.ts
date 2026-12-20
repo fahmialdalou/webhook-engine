@@ -69,4 +69,78 @@ describe('end to end through BullMQ', () => {
       await receiver.close();
     }
   });
+
+  it('delivers after an endpoint is disabled, re-enabled and the dead delivery replayed', async () => {
+    await truncate(db);
+    const receiver = await startReceiver((_request, response) => response.end('ok'));
+    const worker = new Worker<DeliveryJob>(
+      queueName,
+      async (job) => processDelivery({ db, http, scheduler, logger }, job.data),
+      { connection: workerConnection, concurrency: 2 },
+    );
+    const app = await createTestApp(db, scheduler);
+
+    try {
+      const source = (
+        await app.inject({ method: 'POST', url: '/v1/sources', headers: auth, payload: { name: 'replay' } })
+      ).json<{ id: string; signingSecret: string }>();
+      const endpoint = (
+        await app.inject({
+          method: 'POST',
+          url: '/v1/endpoints',
+          headers: auth,
+          payload: { url: receiver.url, eventTypes: ['order.paid'] },
+        })
+      ).json<{ id: string }>();
+      await app.inject({
+        method: 'PATCH',
+        url: `/v1/endpoints/${endpoint.id}`,
+        headers: auth,
+        payload: { enabled: false },
+      });
+      // Disabled endpoints get no new deliveries, so create the delivery while enabled, then disable.
+      await app.inject({
+        method: 'PATCH',
+        url: `/v1/endpoints/${endpoint.id}`,
+        headers: auth,
+        payload: { enabled: true },
+      });
+      await worker.pause();
+
+      const body = JSON.stringify({ type: 'order.paid', data: { orderId: 7 } });
+      await app.inject({
+        method: 'POST',
+        url: `/v1/sources/${source.id}/events`,
+        headers: { 'content-type': 'application/json', ...sign(source.signingSecret, 'evt_replay', body) },
+        payload: body,
+      });
+      await app.inject({
+        method: 'PATCH',
+        url: `/v1/endpoints/${endpoint.id}`,
+        headers: auth,
+        payload: { enabled: false },
+      });
+      await worker.resume();
+
+      await expect.poll(async () => (await db.delivery.findFirst())?.status, { timeout: 10_000 }).toBe('DEAD');
+      expect(receiver.requests).toHaveLength(0);
+
+      await app.inject({
+        method: 'PATCH',
+        url: `/v1/endpoints/${endpoint.id}`,
+        headers: auth,
+        payload: { enabled: true },
+      });
+      const delivery = await db.delivery.findFirstOrThrow();
+      const replay = await app.inject({ method: 'POST', url: `/v1/deliveries/${delivery.id}/replay`, headers: auth });
+      expect(replay.statusCode).toBe(202);
+
+      await expect.poll(async () => (await db.delivery.findFirst())?.status, { timeout: 10_000 }).toBe('SUCCEEDED');
+      expect(receiver.requests).toHaveLength(1);
+    } finally {
+      await worker.close();
+      await app.close();
+      await receiver.close();
+    }
+  });
 });
