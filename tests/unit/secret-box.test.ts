@@ -63,6 +63,13 @@ describe('keyring configuration', () => {
       ADMIN_API_KEY: 'x'.repeat(32),
     };
     expect(() => loadEnv(base)).toThrow('SECRETS_ENCRYPTION_KEYS');
+    expect(() =>
+      loadEnv({
+        ...base,
+        ADMIN_API_KEY: 'replace-with-at-least-32-random-characters',
+        SECRETS_ENCRYPTION_KEYS: `k1:${key(1)}`,
+      }),
+    ).toThrow('placeholder');
     expect(loadEnv({ ...base, SECRETS_ENCRYPTION_KEYS: `k1:${key(1)}` }).SECRETS_ENCRYPTION_KEYS.current).toBe('k1');
   });
 });

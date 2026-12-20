@@ -24,7 +24,10 @@ const envSchema = z.object({
   WORKER_METRICS_PORT: z.coerce.number().int().positive().default(9464),
   DATABASE_URL: z.url(),
   REDIS_URL: z.url(),
-  ADMIN_API_KEY: z.string().min(32, 'ADMIN_API_KEY must be at least 32 characters'),
+  ADMIN_API_KEY: z
+    .string()
+    .min(32, 'ADMIN_API_KEY must be at least 32 characters')
+    .refine((value) => !value.startsWith('replace-with'), 'ADMIN_API_KEY is still the placeholder from .env.example'),
   SECRETS_ENCRYPTION_KEYS: z.string().transform((value, context) => {
     try {
       return parseKeyring(value);
