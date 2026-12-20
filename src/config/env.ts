@@ -31,7 +31,8 @@ const envSchema = z.object({
   INGEST_BODY_LIMIT_BYTES: z.coerce.number().int().min(1024).default(262_144),
   RECONCILE_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
   RECONCILE_GRACE_MS: z.coerce.number().int().min(1000).default(60_000),
-  SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1000).default(25_000),
+  // Must exceed the longest endpoint timeout (30 s) plus the lease margin so in-flight deliveries can finish.
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(36_000).default(40_000),
   OUTBOUND_ALLOW_HTTP: booleanString,
   OUTBOUND_ALLOWED_PRIVATE_HOSTS: commaList,
 });

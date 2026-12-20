@@ -47,12 +47,14 @@ services:
 
   api:
     <<: *app
+    stop_grace_period: 45s
     command: ['node', 'dist/server.js']
     ports: ['3000:3000']
     profiles: ['app']
 
   worker:
     <<: *app
+    stop_grace_period: 45s
     command: ['node', 'dist/worker.js']
     profiles: ['app']
 
