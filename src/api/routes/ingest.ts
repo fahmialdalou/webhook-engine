@@ -52,7 +52,9 @@ export const ingestRoutes: FastifyPluginAsyncZod<{ deps: AppDeps }> = async (app
         rateLimit: {
           max: env.INGEST_RATE_LIMIT_PER_MINUTE,
           timeWindow: '1 minute',
-          keyGenerator: (request) => `source:${(request.params as { sourceId: string }).sourceId}`,
+          // Keyed by source and client IP. The limit runs before signature verification, so keying by
+          // source alone would let anyone who knows a source id exhaust the real provider's quota.
+          keyGenerator: (request) => `source:${(request.params as { sourceId: string }).sourceId}:${request.ip}`,
         },
       },
     },

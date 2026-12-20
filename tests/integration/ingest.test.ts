@@ -184,3 +184,33 @@ describe('admin API', () => {
     expect(response.json().paths).toHaveProperty('/v1/sources/{sourceId}/events');
   });
 });
+
+describe('rate limiting', () => {
+  it('limits per source and client IP, so unsigned traffic from elsewhere cannot exhaust a provider', async () => {
+    const source = await setup();
+    await app.close();
+    app = await createTestApp(db, scheduler, { INGEST_RATE_LIMIT_PER_MINUTE: 3 });
+
+    const attempt = (remoteAddress: string) =>
+      app.inject({
+        method: 'POST',
+        url: `/v1/sources/${source.id}/events`,
+        remoteAddress,
+        headers: { 'content-type': 'application/json' },
+        payload: '{}',
+      });
+
+    const attacker = await Promise.all(Array.from({ length: 5 }, () => attempt('203.0.113.10')));
+    expect(attacker.map((response) => response.statusCode)).toContain(429);
+
+    const body = JSON.stringify(orderCreated);
+    const provider = await app.inject({
+      method: 'POST',
+      url: `/v1/sources/${source.id}/events`,
+      remoteAddress: '198.51.100.20',
+      headers: { 'content-type': 'application/json', ...sign(source.signingSecret, 'evt_rl', body) },
+      payload: body,
+    });
+    expect(provider.statusCode).toBe(202);
+  });
+});
