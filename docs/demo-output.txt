@@ -1,0 +1,26 @@
+$ tsx scripts/demo.ts
+registered source and endpoints: ok, flaky, rateLimited, gone, slow
+first send     -> 202 {
+  eventId: '2423c8ab-cce0-4408-9e94-587e5d1b4b19',
+  duplicate: false,
+  deliveries: 5
+}
+duplicate send -> 200 {
+  eventId: '2423c8ab-cce0-4408-9e94-587e5d1b4b19',
+  duplicate: true,
+  deliveries: 0
+}
+forged send    -> 401 {
+  error: { code: 'unauthorized', message: 'Signature verification failed' }
+}
+waiting for retries to play out...
+┌─────────┬───────────────┬─────────────┬──────────┬────────────────────────────────────────────────────┐
+│ (index) │ endpoint      │ status      │ attempts │ lastError                                          │
+├─────────┼───────────────┼─────────────┼──────────┼────────────────────────────────────────────────────┤
+│ 0       │ 'ok'          │ 'SUCCEEDED' │ 1        │ null                                               │
+│ 1       │ 'gone'        │ 'DEAD'      │ 1        │ 'HTTP 410'                                         │
+│ 2       │ 'flaky'       │ 'SUCCEEDED' │ 3        │ null                                               │
+│ 3       │ 'rateLimited' │ 'SUCCEEDED' │ 2        │ null                                               │
+│ 4       │ 'slow'        │ 'DEAD'      │ 4        │ 'max attempts (4) exhausted: timeout after 2000ms' │
+└─────────┴───────────────┴─────────────┴──────────┴────────────────────────────────────────────────────┘
+replayed dead delivery after fixing the endpoint: { deliveryId: 'a7fd47c7-8bc2-4ce9-b5b3-0087ee11f1d5', attempt: 2 } -> SUCCEEDED
