@@ -1,0 +1,5 @@
+dist
+coverage
+src/generated
+pnpm-lock.yaml
+prisma/migrations
