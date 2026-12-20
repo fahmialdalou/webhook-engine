@@ -72,7 +72,9 @@ describe('end to end through BullMQ', () => {
 
   it('delivers after an endpoint is disabled, re-enabled and the dead delivery replayed', async () => {
     await truncate(db);
-    const receiver = await startReceiver((_request, response) => response.end('ok'));
+    const receiver = await startReceiver((_request, response) => {
+      response.end('ok');
+    });
     const worker = new Worker<DeliveryJob>(
       queueName,
       async (job) => processDelivery({ db, http, scheduler, logger }, job.data),
