@@ -1,0 +1,91 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Source {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String   @unique
+  signingSecret String
+  createdAt     DateTime @default(now())
+  events        Event[]
+}
+
+model Event {
+  id         String     @id @default(uuid()) @db.Uuid
+  sourceId   String     @db.Uuid
+  externalId String
+  type       String
+  payload    Json
+  receivedAt DateTime   @default(now())
+  source     Source     @relation(fields: [sourceId], references: [id])
+  deliveries Delivery[]
+
+  @@unique([sourceId, externalId])
+  @@index([type, receivedAt])
+}
+
+model Endpoint {
+  id            String     @id @default(uuid()) @db.Uuid
+  url           String
+  description   String?
+  eventTypes    String[]
+  signingSecret String
+  enabled       Boolean    @default(true)
+  maxAttempts   Int        @default(8)
+  backoffBaseMs Int        @default(1000)
+  backoffMaxMs  Int        @default(3600000)
+  timeoutMs     Int        @default(10000)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  deliveries    Delivery[]
+}
+
+enum DeliveryStatus {
+  PENDING
+  RETRYING
+  SUCCEEDED
+  DEAD
+}
+
+model Delivery {
+  id                   String            @id @default(uuid()) @db.Uuid
+  eventId              String            @db.Uuid
+  endpointId           String            @db.Uuid
+  status               DeliveryStatus    @default(PENDING)
+  attemptCount         Int               @default(0)
+  attemptsBeforeReplay Int               @default(0)
+  replayCount          Int               @default(0)
+  nextAttemptAt        DateTime?
+  lockedUntil          DateTime?
+  lastError            String?
+  completedAt          DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  event                Event             @relation(fields: [eventId], references: [id])
+  endpoint             Endpoint          @relation(fields: [endpointId], references: [id])
+  attempts             DeliveryAttempt[]
+
+  @@unique([eventId, endpointId])
+  @@index([status, nextAttemptAt])
+  @@index([endpointId, status])
+}
+
+model DeliveryAttempt {
+  id            String   @id @default(uuid()) @db.Uuid
+  deliveryId    String   @db.Uuid
+  attemptNumber Int
+  startedAt     DateTime
+  durationMs    Int
+  statusCode    Int?
+  error         String?
+  responseBody  String?
+  delivery      Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+
+  @@unique([deliveryId, attemptNumber])
+}
