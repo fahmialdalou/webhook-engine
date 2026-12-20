@@ -40,6 +40,10 @@ describe('validateTargetUrl', () => {
     ['https://user:pass@example.com', /credentials/],
     ['https://169.254.169.254/latest', /not publicly routable/],
     ['https://[::1]/', /not publicly routable/],
+    ['https://[::ffff:127.0.0.1]/', /not publicly routable/],
+    ['https://2130706433/', /not publicly routable/],
+    ['https://0x7f.1/', /not publicly routable/],
+    ['https://0177.0.0.1/', /not publicly routable/],
     ['not a url', /not valid/],
   ])('rejects %s', (url, message) => {
     expect(() => validateTargetUrl(url, strict)).toThrow(message);
