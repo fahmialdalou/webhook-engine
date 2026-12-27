@@ -29,7 +29,7 @@
     "test:all": "vitest run"
   },
   "dependencies": {
-    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/rate-limit": "^11.3.1",
     "@fastify/swagger": "^9.10.0",
     "@fastify/swagger-ui": "^6.1.5",
     "@prisma/adapter-pg": "7.10.1",
